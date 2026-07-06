@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ro">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ContAI — Facturare & e-Factura RO</title>
+    <style>
+      :root {
+        --bg: #0f172a; --panel: #1e293b; --panel2: #273449; --line: #334155;
+        --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #34d399;
+        --warn: #fbbf24; --err: #f87171;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: var(--bg); color: var(--text); }
+      header { padding: 16px 24px; border-bottom: 1px solid var(--line);
+        display: flex; align-items: center; gap: 12px; }
+      header h1 { font-size: 18px; margin: 0; }
+      header .tag { font-size: 12px; color: var(--muted); }
+      main { max-width: 1100px; margin: 0 auto; padding: 24px; display: grid;
+        grid-template-columns: 1fr 1fr; gap: 24px; }
+      .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+        padding: 18px; }
+      .card h2 { font-size: 14px; margin: 0 0 14px; text-transform: uppercase;
+        letter-spacing: .05em; color: var(--muted); }
+      label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+      input, select, textarea { width: 100%; padding: 8px 10px; background: var(--panel2);
+        border: 1px solid var(--line); border-radius: 8px; color: var(--text); font-size: 13px; }
+      button { padding: 9px 14px; background: var(--accent); color: #06283d; border: none;
+        border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 13px; }
+      button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+      button:hover { filter: brightness(1.08); }
+      .row { display: flex; gap: 10px; }
+      .row > * { flex: 1; }
+      table { width: 100%; border-collapse: collapse; font-size: 13px; }
+      th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+      th { color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; }
+      .full { grid-column: 1 / -1; }
+      .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--panel2); }
+      .pill.anaf_accepted { background: #064e3b; color: var(--ok); }
+      .pill.anaf_rejected { background: #7f1d1d; color: var(--err); }
+      .pill.issued { background: #1e3a5f; color: var(--accent); }
+      pre { background: #0b1120; padding: 12px; border-radius: 8px; overflow: auto;
+        font-size: 12px; max-height: 340px; border: 1px solid var(--line); }
+      .lineRow { display: grid; grid-template-columns: 3fr 1fr 1.3fr 1fr auto; gap: 6px;
+        margin-bottom: 6px; align-items: end; }
+      .muted { color: var(--muted); font-size: 12px; }
+      .toast { position: fixed; bottom: 20px; right: 20px; padding: 12px 16px;
+        border-radius: 8px; font-size: 13px; background: var(--panel2);
+        border: 1px solid var(--line); max-width: 360px; }
+      .toast.ok { border-color: var(--ok); }
+      .toast.err { border-color: var(--err); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>🧮 ContAI</h1>
+      <span class="tag">Facturare + e-Factura UBL 2.1 CIUS-RO + contabilitate automata · MVP Faza 0</span>
+    </header>
+    <main>
+      <section class="card">
+        <h2>Factura noua</h2>
+        <div class="row">
+          <div>
+            <label>Furnizor</label>
+            <select id="supplier"></select>
+          </div>
+          <div>
+            <label>Client</label>
+            <select id="customer"></select>
+          </div>
+        </div>
+        <div class="row">
+          <div><label>Data emiterii</label><input type="date" id="issueDate" /></div>
+          <div><label>Scadenta</label><input type="date" id="dueDate" /></div>
+          <div><label>Moneda</label>
+            <select id="currency"><option>RON</option><option>EUR</option><option>USD</option></select>
+          </div>
+        </div>
+        <label>Linii factura</label>
+        <div id="lines"></div>
+        <button class="ghost" id="addLine" type="button">+ Adauga linie</button>
+        <div style="margin-top:14px">
+          <button id="create" type="button">Emite factura</button>
+        </div>
+        <p class="muted" id="preview"></p>
+      </section>
+
+      <section class="card">
+        <h2>Facturi emise</h2>
+        <table>
+          <thead><tr><th>Numar</th><th>Data</th><th>Total</th><th>TVA</th><th>Stare</th></tr></thead>
+          <tbody id="invoiceRows"></tbody>
+        </table>
+      </section>
+
+      <section class="card full" id="detailCard" style="display:none">
+        <h2>Detaliu factura — <span id="detailNumber"></span></h2>
+        <div class="row">
+          <button class="ghost" id="btnUbl" type="button">Vezi e-Factura (UBL XML)</button>
+          <button class="ghost" id="btnJournal" type="button">Vezi nota contabila</button>
+          <button id="btnSend" type="button">Trimite la ANAF (simulator)</button>
+        </div>
+        <pre id="detailOutput" style="margin-top:14px">Selecteaza o actiune…</pre>
+      </section>
+    </main>
+    <script src="/app.js"></script>
+  </body>
+</html>
