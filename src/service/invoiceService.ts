@@ -28,6 +28,7 @@ import {
   type Period,
 } from "../accounting/reports.ts";
 import { generateUblXml, generateCreditNoteUblXml } from "../ubl/generate.ts";
+import { parseUblInvoice } from "../ubl/parse.ts";
 import { AnafClient, type AnafUploadResult } from "../anaf/client.ts";
 import { Store } from "../db/store.ts";
 
@@ -226,6 +227,52 @@ export class InvoiceService {
       updatedAt: now,
     };
     return this.store.addPurchase(tenantId, purchase);
+  }
+
+  /**
+   * e-Factura inbound: primeste un XML UBL (factura de la furnizor prin SPV),
+   * il parseaza si creeaza AUTOMAT factura de achizitie + partenerul furnizor
+   * daca nu exista. Aceasta e bucla de automatizare vanzator -> cumparator.
+   */
+  ingestInboundUbl(tenantId: string, xml: string): { purchase: PurchaseInvoice; supplierCreated: boolean } {
+    const parsed = parseUblInvoice(xml);
+    if (!parsed.supplier.taxId) throw new ValidationError("Factura primita nu are CIF furnizor");
+
+    // Gaseste furnizorul dupa CIF sau il creeaza.
+    const norm = (t: string) => t.replace(/^RO/i, "").trim();
+    let supplier = this.store
+      .listParties(tenantId)
+      .find((p) => norm(p.taxId) === norm(parsed.supplier.taxId));
+    let supplierCreated = false;
+    if (!supplier) {
+      supplier = this.createParty(tenantId, {
+        name: parsed.supplier.name || "Furnizor necunoscut",
+        taxId: parsed.supplier.taxId,
+        country: parsed.supplier.country || "RO",
+        city: parsed.supplier.city || "-",
+        address: parsed.supplier.address || "-",
+        vatPayer: parsed.totalVatMinor > 0,
+      });
+      supplierCreated = true;
+    }
+
+    const purchase = this.createPurchase(tenantId, {
+      supplierId: supplier.id,
+      supplierNumber: parsed.number,
+      issueDate: parsed.issueDate,
+      dueDate: parsed.dueDate ?? parsed.issueDate,
+      currency: (parsed.currency as "RON" | "EUR" | "USD") ?? "RON",
+      source: "efactura",
+      lines: parsed.lines.map((l) => ({
+        description: l.description,
+        quantity: l.quantity,
+        unitCode: l.unitCode,
+        unitPriceMinor: l.unitPriceMinor,
+        vatRate: l.vatRate,
+        account: "628",
+      })),
+    });
+    return { purchase, supplierCreated };
   }
 
   getPurchaseJournalEntry(tenantId: string, purchaseId: string): JournalEntry {

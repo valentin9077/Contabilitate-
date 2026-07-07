@@ -140,6 +140,21 @@ export function buildServer(dbPath = DEFAULT_DB_PATH) {
     return service.getPurchaseJournalEntry(tenantOf(req.headers), id);
   });
 
+  // e-Factura inbound: primeste XML UBL -> creeaza automat achizitie + furnizor.
+  app.post("/api/inbound/efactura", async (req, reply) => {
+    const body = req.body as { xml?: string } | string;
+    const xml = typeof body === "string" ? body : body?.xml;
+    if (!xml || typeof xml !== "string") {
+      return reply.status(400).send({ error: "Lipseste XML-ul UBL (camp 'xml')" });
+    }
+    try {
+      const result = service.ingestInboundUbl(tenantOf(req.headers), xml);
+      return reply.status(201).send(result);
+    } catch (e) {
+      return reply.status(400).send({ error: (e as Error).message });
+    }
+  });
+
   // --- Storno / Note de credit ---
   app.get("/api/credit-notes", async (req) => {
     const list = service["store"].listCreditNotes(tenantOf(req.headers));

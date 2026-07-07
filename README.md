@@ -42,6 +42,7 @@ Deschide `http://localhost:3000` — vin populate date demo (o firmă furnizor +
 | GET | `/api/credit-notes/:id/ubl` | UBL CreditNote 2.1 CIUS-RO (tip 381) |
 | GET | `/api/credit-notes/:id/journal` | notă contabilă de stornare |
 | POST | `/api/credit-notes/:id/send` | trimitere storno la ANAF (simulator) |
+| POST | `/api/inbound/efactura` | primește UBL → creează automat achiziția + furnizorul |
 | GET | `/api/reports/ledger` | carte mare (mișcări + solduri pe cont) |
 | GET | `/api/reports/trial-balance` | balanță de verificare |
 | GET | `/api/reports/journal` | registru jurnal (toate notele) |
@@ -66,6 +67,14 @@ src/
 public/         UI web (SPA vanilla)
 test/           teste vitest
 ```
+
+## e-Factura inbound (automatizare)
+
+Bucla vânzător→cumpărător: `POST /api/inbound/efactura` cu `{ "xml": "<UBL...>" }` parsează factura primită și **creează automat** factura de achiziție + partenerul furnizor (dacă nu există). Aceasta e baza „contabilului automat" — documentele primite prin SPV devin înregistrări contabile fără muncă manuală.
+
+## CI
+
+`.github/workflows/ci.yml` rulează `typecheck` + `test` pe fiecare push și PR (Node 22).
 
 ## Ce urmează (Faza 1)
 
