@@ -6,9 +6,25 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Invoice, InvoiceLineInput, Party } from "../domain/types.ts";
+import type { PurchaseInvoice, PurchaseLineInput } from "../domain/purchase.ts";
 import { computeInvoiceTotals } from "../domain/invoice.ts";
+import { computePurchaseTotals } from "../domain/purchase.ts";
 import { allowedVatRatesAt } from "../domain/vat.ts";
-import { generateSalesJournalEntry, type JournalEntry } from "../accounting/journal.ts";
+import {
+  generateSalesJournalEntry,
+  generatePurchaseJournalEntry,
+  type JournalEntry,
+} from "../accounting/journal.ts";
+import {
+  collectJournalEntries,
+  buildLedger,
+  buildTrialBalance,
+  buildSalesVatJournal,
+  buildPurchaseVatJournal,
+  buildVatReturnD300,
+  buildD394,
+  type Period,
+} from "../accounting/reports.ts";
 import { generateUblXml } from "../ubl/generate.ts";
 import { AnafClient, type AnafUploadResult } from "../anaf/client.ts";
 import { Store } from "../db/store.ts";
@@ -48,6 +64,33 @@ export const invoiceInputSchema = z.object({
   lines: z.array(lineInputSchema).min(1),
 });
 export type InvoiceInput = z.infer<typeof invoiceInputSchema>;
+
+export const purchaseLineInputSchema = z.object({
+  description: z.string().min(1),
+  quantity: z.number().positive(),
+  unitCode: z.string().optional(),
+  unitPriceMinor: z.number().int().nonnegative(),
+  vatRate: z.number().min(0),
+  vatCategory: z.enum(["S", "AE", "Z", "E", "O"]).optional(),
+  account: z.string().optional(),
+});
+
+export const purchaseInputSchema = z.object({
+  supplierId: z.string().min(1),
+  supplierNumber: z.string().min(1),
+  issueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  currency: z.enum(["RON", "EUR", "USD"]).default("RON"),
+  source: z.enum(["manual", "efactura", "ocr"]).default("manual"),
+  notes: z.string().optional(),
+  lines: z.array(purchaseLineInputSchema).min(1),
+});
+export type PurchaseInput = z.infer<typeof purchaseInputSchema>;
+
+const periodSchema = z.object({
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
 
 export class InvoiceService {
   constructor(
@@ -130,6 +173,99 @@ export class InvoiceService {
     invoice.updatedAt = new Date().toISOString();
     this.store.updateInvoice(tenantId, invoice);
     return result;
+  }
+
+  // --- Achizitii ---
+
+  createPurchase(tenantId: string, input: PurchaseInput): PurchaseInvoice {
+    const supplier = this.store.getParty(tenantId, input.supplierId);
+    if (!supplier) throw new ValidationError("Furnizor inexistent");
+
+    const allowed = allowedVatRatesAt(input.issueDate);
+    for (const line of input.lines) {
+      const cat = line.vatCategory ?? (line.vatRate > 0 ? "S" : "Z");
+      if (cat === "S" && !allowed.includes(line.vatRate)) {
+        throw new ValidationError(
+          `Cota TVA ${line.vatRate}% nu este valabila la ${input.issueDate}. Cote permise: ${allowed.join(", ")}%`,
+        );
+      }
+    }
+
+    const totals = computePurchaseTotals(input.lines as PurchaseLineInput[]);
+    const now = new Date().toISOString();
+    const purchase: PurchaseInvoice = {
+      id: randomUUID(),
+      supplierNumber: input.supplierNumber,
+      reference: this.store.nextNumber(tenantId, "ACHIZ-2026"),
+      issueDate: input.issueDate,
+      dueDate: input.dueDate,
+      currency: input.currency,
+      supplierId: supplier.id,
+      lines: totals.lines,
+      vatBreakdown: totals.vatBreakdown,
+      totalNetMinor: totals.totalNetMinor,
+      totalVatMinor: totals.totalVatMinor,
+      totalGrossMinor: totals.totalGrossMinor,
+      deductibleVatMinor: totals.deductibleVatMinor,
+      status: "recorded",
+      source: input.source,
+      notes: input.notes,
+      createdAt: now,
+      updatedAt: now,
+    };
+    return this.store.addPurchase(tenantId, purchase);
+  }
+
+  getPurchaseJournalEntry(tenantId: string, purchaseId: string): JournalEntry {
+    const p = this.store.getPurchase(tenantId, purchaseId);
+    if (!p) throw new ValidationError("Factura de achizitie inexistenta");
+    return generatePurchaseJournalEntry(p);
+  }
+
+  // --- Rapoarte contabile ---
+
+  private data(tenantId: string) {
+    return {
+      invoices: this.store.listInvoices(tenantId),
+      purchases: this.store.listPurchases(tenantId),
+    };
+  }
+
+  ledger(tenantId: string, period?: Period) {
+    const { invoices, purchases } = this.data(tenantId);
+    return buildLedger(collectJournalEntries(invoices, purchases, period));
+  }
+
+  trialBalance(tenantId: string, period?: Period) {
+    const { invoices, purchases } = this.data(tenantId);
+    return buildTrialBalance(collectJournalEntries(invoices, purchases, period));
+  }
+
+  journalEntries(tenantId: string, period?: Period): JournalEntry[] {
+    const { invoices, purchases } = this.data(tenantId);
+    return collectJournalEntries(invoices, purchases, period);
+  }
+
+  salesVatJournal(tenantId: string, period?: Period) {
+    return buildSalesVatJournal(this.store.listInvoices(tenantId), period);
+  }
+
+  purchaseVatJournal(tenantId: string, period?: Period) {
+    return buildPurchaseVatJournal(this.store.listPurchases(tenantId), period);
+  }
+
+  vatReturnD300(tenantId: string, period: Period) {
+    const { invoices, purchases } = this.data(tenantId);
+    return buildVatReturnD300(invoices, purchases, period);
+  }
+
+  d394(tenantId: string, period: Period) {
+    const { invoices, purchases } = this.data(tenantId);
+    return buildD394(invoices, purchases, period);
+  }
+
+  static parsePeriod(q: unknown): Period {
+    return periodSchema.parse(q);
   }
 
   private resolve(tenantId: string, invoiceId: string) {

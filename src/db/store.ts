@@ -7,10 +7,12 @@
 import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Invoice, Party } from "../domain/types.ts";
+import type { PurchaseInvoice } from "../domain/purchase.ts";
 
 export interface TenantData {
   parties: Party[];
   invoices: Invoice[];
+  purchases: PurchaseInvoice[];
   /** Contor de numerotare per serie, ex { "CAI-2026": 5 } */
   counters: Record<string, number>;
 }
@@ -20,7 +22,12 @@ interface Database {
   tenants: Record<string, TenantData>;
 }
 
-const EMPTY_TENANT: () => TenantData = () => ({ parties: [], invoices: [], counters: {} });
+const EMPTY_TENANT: () => TenantData = () => ({
+  parties: [],
+  invoices: [],
+  purchases: [],
+  counters: {},
+});
 
 export class Store {
   private db: Database;
@@ -47,6 +54,9 @@ export class Store {
       t = EMPTY_TENANT();
       this.db.tenants[tenantId] = t;
     }
+    // Compat: backfill campuri adaugate ulterior pe date persistate anterior.
+    if (!t.purchases) t.purchases = [];
+    if (!t.counters) t.counters = {};
     return t;
   }
 
@@ -85,6 +95,20 @@ export class Store {
     t.invoices[idx] = invoice;
     this.persist();
     return invoice;
+  }
+
+  listPurchases(tenantId: string): PurchaseInvoice[] {
+    return this.tenant(tenantId).purchases;
+  }
+
+  getPurchase(tenantId: string, id: string): PurchaseInvoice | undefined {
+    return this.tenant(tenantId).purchases.find((p) => p.id === id);
+  }
+
+  addPurchase(tenantId: string, purchase: PurchaseInvoice): PurchaseInvoice {
+    this.tenant(tenantId).purchases.push(purchase);
+    this.persist();
+    return purchase;
   }
 
   /** Aloca urmatorul numar dintr-o serie, atomic in memorie + persistat. */

@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
+import { ZodError } from "zod";
 import { Store, DEFAULT_DB_PATH } from "./db/store.ts";
 import { createAnafClient } from "./anaf/client.ts";
 import {
@@ -17,6 +18,7 @@ import {
   ValidationError,
   partyInputSchema,
   invoiceInputSchema,
+  purchaseInputSchema,
 } from "./service/invoiceService.ts";
 import { seedDemoData } from "./service/seed.ts";
 import { formatMinor } from "./domain/invoice.ts";
@@ -37,6 +39,12 @@ export function buildServer(dbPath = DEFAULT_DB_PATH) {
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ValidationError) {
       return reply.status(400).send({ error: err.message });
+    }
+    if (err instanceof ZodError) {
+      return reply.status(400).send({
+        error: "Date invalide",
+        issues: err.issues.map((i) => ({ path: i.path.join("."), message: i.message })),
+      });
     }
     if ((err as { validation?: unknown }).validation) {
       return reply.status(400).send({ error: err.message });
@@ -103,6 +111,71 @@ export function buildServer(dbPath = DEFAULT_DB_PATH) {
     const { id } = req.params as { id: string };
     return service.sendToAnaf(tenantOf(req.headers), id);
   });
+
+  // --- Achizitii (facturi furnizori) ---
+  app.get("/api/purchases", async (req) => {
+    const list = service["store"].listPurchases(tenantOf(req.headers));
+    return list.map((p) => ({
+      id: p.id,
+      reference: p.reference,
+      supplierNumber: p.supplierNumber,
+      issueDate: p.issueDate,
+      status: p.status,
+      source: p.source,
+      totalNet: formatMinor(p.totalNetMinor),
+      totalVat: formatMinor(p.totalVatMinor),
+      totalGross: formatMinor(p.totalGrossMinor),
+    }));
+  });
+
+  app.post("/api/purchases", async (req, reply) => {
+    const input = purchaseInputSchema.parse(req.body);
+    const purchase = service.createPurchase(tenantOf(req.headers), input);
+    return reply.status(201).send(purchase);
+  });
+
+  app.get("/api/purchases/:id/journal", async (req) => {
+    const { id } = req.params as { id: string };
+    return service.getPurchaseJournalEntry(tenantOf(req.headers), id);
+  });
+
+  // --- Rapoarte contabile ---
+  // Parametri optionali de perioada: ?from=YYYY-MM-DD&to=YYYY-MM-DD
+  const periodOf = (q: Record<string, unknown>): { from: string; to: string } | undefined => {
+    if (q.from && q.to) return InvoiceService.parsePeriod(q);
+    return undefined;
+  };
+
+  app.get("/api/reports/ledger", async (req) =>
+    service.ledger(tenantOf(req.headers), periodOf(req.query as Record<string, unknown>)),
+  );
+
+  app.get("/api/reports/trial-balance", async (req) =>
+    service.trialBalance(tenantOf(req.headers), periodOf(req.query as Record<string, unknown>)),
+  );
+
+  app.get("/api/reports/journal", async (req) =>
+    service.journalEntries(tenantOf(req.headers), periodOf(req.query as Record<string, unknown>)),
+  );
+
+  app.get("/api/reports/vat/sales", async (req) =>
+    service.salesVatJournal(tenantOf(req.headers), periodOf(req.query as Record<string, unknown>)),
+  );
+
+  app.get("/api/reports/vat/purchases", async (req) =>
+    service.purchaseVatJournal(
+      tenantOf(req.headers),
+      periodOf(req.query as Record<string, unknown>),
+    ),
+  );
+
+  app.get("/api/reports/vat/d300", async (req) =>
+    service.vatReturnD300(tenantOf(req.headers), InvoiceService.parsePeriod(req.query)),
+  );
+
+  app.get("/api/reports/d394", async (req) =>
+    service.d394(tenantOf(req.headers), InvoiceService.parsePeriod(req.query)),
+  );
 
   // UI static
   app.register(fastifyStatic, { root: join(__dirname, "..", "public"), prefix: "/" });

@@ -9,6 +9,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { Invoice } from "../domain/types.ts";
+import type { PurchaseInvoice } from "../domain/purchase.ts";
 import { getAccount } from "./chartOfAccounts.ts";
 
 export interface JournalLine {
@@ -75,13 +76,65 @@ export function generateSalesJournalEntry(
     });
   }
 
+  return finalize(lines, invoice.issueDate, invoice.number);
+}
+
+/**
+ * Nota contabila pentru o factura de achizitie inregistrata:
+ *   %                       = 401 Furnizori          (total cu TVA)
+ *   6xx/3xx Cheltuiala/Activ                          (baza, pe cont de linie)
+ *   4426 TVA deductibila                              (TVA deductibila)
+ */
+export function generatePurchaseJournalEntry(purchase: PurchaseInvoice): JournalEntry {
+  const suppliers = getAccount("401");
+  const vatDeductible = getAccount("4426");
+
+  // Grupam baza pe cont de cheltuiala/activ (o factura poate avea linii pe conturi diferite).
+  const byAccount = new Map<string, number>();
+  for (const line of purchase.lines) {
+    byAccount.set(line.account, (byAccount.get(line.account) ?? 0) + line.lineNetMinor);
+  }
+
+  const lines: JournalLine[] = [];
+  for (const [code, netMinor] of byAccount) {
+    const acc = getAccount(code);
+    lines.push({
+      account: acc.code,
+      accountName: acc.name,
+      debitMinor: netMinor,
+      creditMinor: 0,
+      description: `Achizitie factura ${purchase.supplierNumber}`,
+    });
+  }
+
+  if (purchase.deductibleVatMinor > 0) {
+    lines.push({
+      account: vatDeductible.code,
+      accountName: vatDeductible.name,
+      debitMinor: purchase.deductibleVatMinor,
+      creditMinor: 0,
+      description: `TVA deductibila factura ${purchase.supplierNumber}`,
+    });
+  }
+
+  lines.push({
+    account: suppliers.code,
+    accountName: suppliers.name,
+    debitMinor: 0,
+    creditMinor: purchase.totalGrossMinor,
+    description: `Datorie furnizor factura ${purchase.supplierNumber}`,
+  });
+
+  return finalize(lines, purchase.issueDate, purchase.reference);
+}
+
+function finalize(lines: JournalLine[], date: string, reference: string): JournalEntry {
   const totalDebit = lines.reduce((s, l) => s + l.debitMinor, 0);
   const totalCredit = lines.reduce((s, l) => s + l.creditMinor, 0);
-
   return {
     id: randomUUID(),
-    date: invoice.issueDate,
-    reference: invoice.number,
+    date,
+    reference,
     lines,
     balanced: totalDebit === totalCredit,
   };

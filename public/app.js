@@ -133,19 +133,134 @@ async function sendAnaf() {
   }
 }
 
+// --- Achizitii ---
+function fillPurchaseSupplier() {
+  $("pSupplier").innerHTML = parties
+    .map((p) => `<option value="${p.id}">${p.name} (${p.taxId})</option>`)
+    .join("");
+}
+
+function addPurchaseLine(desc = "Chirie birou", qty = 1, price = "500.00", vat = 21, acc = "612") {
+  const div = document.createElement("div");
+  div.className = "lineRow";
+  div.innerHTML = `
+    <div><input class="d" value="${desc}" placeholder="Descriere" /></div>
+    <div><input class="q" type="number" min="0" step="0.01" value="${qty}" /></div>
+    <div><input class="p" type="number" min="0" step="0.01" value="${price}" /></div>
+    <div>
+      <select class="v"><option value="21">21%</option><option value="11">11%</option>
+        <option value="5">5%</option><option value="0">0%</option></select>
+    </div>
+    <button class="ghost rm" type="button">×</button>`;
+  div.querySelector(".v").value = String(vat);
+  // camp cont contabil, adaugat inaintea butonului
+  const accInput = document.createElement("input");
+  accInput.className = "acc";
+  accInput.value = acc;
+  accInput.title = "Cont contabil";
+  accInput.style.maxWidth = "70px";
+  div.insertBefore(accInput, div.querySelector(".rm"));
+  div.querySelector(".rm").onclick = () => div.remove();
+  $("pLines").appendChild(div);
+}
+
+function collectPurchaseLines() {
+  return [...document.querySelectorAll("#pLines .lineRow")].map((row) => ({
+    description: row.querySelector(".d").value,
+    quantity: Number(row.querySelector(".q").value),
+    unitPriceMinor: Math.round(Number(row.querySelector(".p").value) * 100),
+    vatRate: Number(row.querySelector(".v").value),
+    account: row.querySelector(".acc").value || "628",
+  }));
+}
+
+async function loadPurchases() {
+  const rows = await api("/api/purchases");
+  $("purchaseRows").innerHTML = rows
+    .map(
+      (r) => `<tr><td>${r.reference}</td><td>${r.supplierNumber}</td>
+        <td>${r.issueDate}</td><td>${r.totalGross}</td></tr>`,
+    )
+    .join("");
+}
+
+async function createPurchase() {
+  try {
+    const body = {
+      supplierId: $("pSupplier").value,
+      supplierNumber: $("pNumber").value || "FURN-" + Date.now(),
+      issueDate: $("pIssueDate").value,
+      dueDate: $("pDueDate").value,
+      lines: collectPurchaseLines(),
+    };
+    const p = await api("/api/purchases", { method: "POST", body: JSON.stringify(body) });
+    toast(`Achizitie ${p.reference} inregistrata`);
+    await loadPurchases();
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
+// --- Rapoarte ---
+function periodQuery() {
+  const f = $("rFrom").value, t = $("rTo").value;
+  return f && t ? `?from=${f}&to=${t}` : "";
+}
+const money = (m) => (m / 100).toFixed(2);
+
+async function report(path, render) {
+  try {
+    const data = await api(path);
+    $("reportOutput").textContent = render(data);
+  } catch (e) {
+    $("reportOutput").textContent = "Eroare: " + e.message;
+  }
+}
+
+function renderTB(t) {
+  const head = `BALANTA DE VERIFICARE  (echilibrata: ${t.balanced ? "DA ✓" : "NU ✗"})\n` +
+    `Cont  Denumire                        Rulaj D      Rulaj C      Sold D      Sold C\n`;
+  const rows = t.rows.map((r) =>
+    `${r.account.padEnd(5)} ${r.accountName.slice(0, 30).padEnd(31)} ${money(r.debitMinor).padStart(10)} ${money(r.creditMinor).padStart(12)} ${money(r.debitBalanceMinor).padStart(11)} ${money(r.creditBalanceMinor).padStart(11)}`,
+  ).join("\n");
+  const tot = `\nTOTAL${" ".repeat(31)} ${money(t.totalDebitMinor).padStart(10)} ${money(t.totalCreditMinor).padStart(12)}`;
+  return head + rows + tot;
+}
+
+function renderD300(d) {
+  return `DECONT TVA D300 — ${d.period.from} … ${d.period.to}\n\n` +
+    `TVA colectata (vanzari):     ${money(d.outputVatMinor).padStart(12)}\n` +
+    `TVA deductibila (achizitii): ${money(d.inputVatMinor).padStart(12)}\n` +
+    `${"-".repeat(40)}\n` +
+    `Rezultat: ${d.netVatMinor >= 0 ? "TVA DE PLATA" : "TVA DE RECUPERAT"}  ${money(Math.abs(d.netVatMinor))}\n` +
+    `Cont: ${d.resultAccount} (${d.resultLabel})`;
+}
+
 async function init() {
   const today = new Date().toISOString().slice(0, 10);
-  $("issueDate").value = today;
   const due = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
-  $("dueDate").value = due;
+  const monthStart = today.slice(0, 8) + "01";
+  $("issueDate").value = today; $("dueDate").value = due;
+  $("pIssueDate").value = today; $("pDueDate").value = due;
+  $("rFrom").value = monthStart; $("rTo").value = today;
   parties = await api("/api/parties");
   fillPartySelects();
+  fillPurchaseSupplier();
   addLineRow();
+  addPurchaseLine();
   await loadInvoices();
+  await loadPurchases();
   $("addLine").onclick = () => addLineRow("", 1, "0.00", 21);
   $("create").onclick = create;
   $("btnUbl").onclick = showUbl;
   $("btnJournal").onclick = showJournal;
   $("btnSend").onclick = sendAnaf;
+  $("pAddLine").onclick = () => addPurchaseLine("", 1, "0.00", 21, "628");
+  $("pCreate").onclick = createPurchase;
+  $("rTB").onclick = () => report(`/api/reports/trial-balance${periodQuery()}`, renderTB);
+  $("rD300").onclick = () => report(`/api/reports/vat/d300${periodQuery()}`, renderD300);
+  $("rD394").onclick = () => report(`/api/reports/d394${periodQuery()}`, (d) => JSON.stringify(d, null, 2));
+  $("rVatS").onclick = () => report(`/api/reports/vat/sales${periodQuery()}`, (d) => JSON.stringify(d, null, 2));
+  $("rVatP").onclick = () => report(`/api/reports/vat/purchases${periodQuery()}`, (d) => JSON.stringify(d, null, 2));
 }
 init().catch((e) => toast(e.message, "err"));

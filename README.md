@@ -34,10 +34,19 @@ Deschide `http://localhost:3000` — vin populate date demo (o firmă furnizor +
 | GET/POST | `/api/invoices` | listare / emitere facturi |
 | GET | `/api/invoices/:id` | detaliu factură |
 | GET | `/api/invoices/:id/ubl` | e-Factura UBL 2.1 CIUS-RO (XML) |
-| GET | `/api/invoices/:id/journal` | nota contabilă automată |
+| GET | `/api/invoices/:id/journal` | nota contabilă automată (vânzare) |
 | POST | `/api/invoices/:id/send` | trimitere la ANAF (simulator) |
+| GET/POST | `/api/purchases` | listare / înregistrare facturi achiziție |
+| GET | `/api/purchases/:id/journal` | nota contabilă automată (cumpărare) |
+| GET | `/api/reports/ledger` | carte mare (mișcări + solduri pe cont) |
+| GET | `/api/reports/trial-balance` | balanță de verificare |
+| GET | `/api/reports/journal` | registru jurnal (toate notele) |
+| GET | `/api/reports/vat/sales` | jurnal TVA vânzări |
+| GET | `/api/reports/vat/purchases` | jurnal TVA cumpărări |
+| GET | `/api/reports/vat/d300?from=&to=` | decont TVA D300 (draft) |
+| GET | `/api/reports/d394?from=&to=` | D394 (draft) |
 
-Toate rutele acceptă header `X-Tenant-Id` (implicit `demo`).
+Rapoartele acceptă opțional `?from=YYYY-MM-DD&to=YYYY-MM-DD` (D300/D394 le cer obligatoriu). Toate rutele acceptă header `X-Tenant-Id` (implicit `demo`).
 
 ## Arhitectură (mapare la plan)
 
