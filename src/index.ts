@@ -19,6 +19,7 @@ import {
   partyInputSchema,
   invoiceInputSchema,
   purchaseInputSchema,
+  creditNoteInputSchema,
 } from "./service/invoiceService.ts";
 import { seedDemoData } from "./service/seed.ts";
 import { formatMinor } from "./domain/invoice.ts";
@@ -137,6 +138,42 @@ export function buildServer(dbPath = DEFAULT_DB_PATH) {
   app.get("/api/purchases/:id/journal", async (req) => {
     const { id } = req.params as { id: string };
     return service.getPurchaseJournalEntry(tenantOf(req.headers), id);
+  });
+
+  // --- Storno / Note de credit ---
+  app.get("/api/credit-notes", async (req) => {
+    const list = service["store"].listCreditNotes(tenantOf(req.headers));
+    return list.map((c) => ({
+      id: c.id,
+      number: c.number,
+      issueDate: c.issueDate,
+      originalInvoiceNumber: c.originalInvoiceNumber,
+      status: c.status,
+      totalGross: formatMinor(c.totalGrossMinor),
+      anafUploadId: c.anafUploadId,
+    }));
+  });
+
+  app.post("/api/credit-notes", async (req, reply) => {
+    const input = creditNoteInputSchema.parse(req.body);
+    const note = service.createCreditNote(tenantOf(req.headers), input);
+    return reply.status(201).send(note);
+  });
+
+  app.get("/api/credit-notes/:id/ubl", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const xml = service.getCreditNoteUbl(tenantOf(req.headers), id);
+    return reply.header("Content-Type", "application/xml; charset=utf-8").send(xml);
+  });
+
+  app.get("/api/credit-notes/:id/journal", async (req) => {
+    const { id } = req.params as { id: string };
+    return service.getCreditNoteJournal(tenantOf(req.headers), id);
+  });
+
+  app.post("/api/credit-notes/:id/send", async (req) => {
+    const { id } = req.params as { id: string };
+    return service.sendCreditNoteToAnaf(tenantOf(req.headers), id);
   });
 
   // --- Rapoarte contabile ---

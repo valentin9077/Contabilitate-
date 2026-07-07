@@ -7,12 +7,14 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Invoice, InvoiceLineInput, Party } from "../domain/types.ts";
 import type { PurchaseInvoice, PurchaseLineInput } from "../domain/purchase.ts";
+import type { CreditNote } from "../domain/creditNote.ts";
 import { computeInvoiceTotals } from "../domain/invoice.ts";
 import { computePurchaseTotals } from "../domain/purchase.ts";
 import { allowedVatRatesAt } from "../domain/vat.ts";
 import {
   generateSalesJournalEntry,
   generatePurchaseJournalEntry,
+  generateCreditNoteJournalEntry,
   type JournalEntry,
 } from "../accounting/journal.ts";
 import {
@@ -25,7 +27,7 @@ import {
   buildD394,
   type Period,
 } from "../accounting/reports.ts";
-import { generateUblXml } from "../ubl/generate.ts";
+import { generateUblXml, generateCreditNoteUblXml } from "../ubl/generate.ts";
 import { AnafClient, type AnafUploadResult } from "../anaf/client.ts";
 import { Store } from "../db/store.ts";
 
@@ -91,6 +93,16 @@ const periodSchema = z.object({
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
 });
+
+export const creditNoteInputSchema = z.object({
+  originalInvoiceId: z.string().min(1),
+  issueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  reason: z.string().min(1).default("Stornare factura"),
+  series: z.string().min(1).default("STORNO-2026"),
+  /** Optional: linii partiale de stornat. Absent = storno total (toate liniile). */
+  lines: z.array(lineInputSchema).optional(),
+});
+export type CreditNoteInput = z.infer<typeof creditNoteInputSchema>;
 
 export class InvoiceService {
   constructor(
@@ -222,28 +234,108 @@ export class InvoiceService {
     return generatePurchaseJournalEntry(p);
   }
 
+  // --- Storno / Note de credit ---
+
+  createCreditNote(tenantId: string, input: CreditNoteInput): CreditNote {
+    const original = this.store.getInvoice(tenantId, input.originalInvoiceId);
+    if (!original) throw new ValidationError("Factura originala inexistenta");
+
+    // Storno total: reia liniile facturii. Partial: foloseste liniile din input.
+    const lineInputs: InvoiceLineInput[] = input.lines
+      ? (input.lines as InvoiceLineInput[])
+      : original.lines.map((l) => ({
+          description: l.description,
+          quantity: l.quantity,
+          unitCode: l.unitCode,
+          unitPriceMinor: l.unitPriceMinor,
+          vatRate: l.vatRate,
+          vatCategory: l.vatCategory,
+        }));
+
+    const totals = computeInvoiceTotals(lineInputs);
+    const now = new Date().toISOString();
+    const note: CreditNote = {
+      id: randomUUID(),
+      number: this.store.nextNumber(tenantId, input.series),
+      issueDate: input.issueDate,
+      currency: original.currency,
+      supplierId: original.supplierId,
+      customerId: original.customerId,
+      originalInvoiceId: original.id,
+      originalInvoiceNumber: original.number,
+      originalIssueDate: original.issueDate,
+      reason: input.reason,
+      lines: totals.lines,
+      vatBreakdown: totals.vatBreakdown,
+      totalNetMinor: totals.totalNetMinor,
+      totalVatMinor: totals.totalVatMinor,
+      totalGrossMinor: totals.totalGrossMinor,
+      status: "issued",
+      createdAt: now,
+      updatedAt: now,
+    };
+    return this.store.addCreditNote(tenantId, note);
+  }
+
+  getCreditNoteUbl(tenantId: string, creditNoteId: string): string {
+    const { note, supplier, customer } = this.resolveCreditNote(tenantId, creditNoteId);
+    return generateCreditNoteUblXml({ creditNote: note, supplier, customer });
+  }
+
+  getCreditNoteJournal(tenantId: string, creditNoteId: string): JournalEntry {
+    const { note } = this.resolveCreditNote(tenantId, creditNoteId);
+    return generateCreditNoteJournalEntry(note);
+  }
+
+  async sendCreditNoteToAnaf(tenantId: string, creditNoteId: string): Promise<AnafUploadResult> {
+    const { note, supplier, customer } = this.resolveCreditNote(tenantId, creditNoteId);
+    const xml = generateCreditNoteUblXml({ creditNote: note, supplier, customer });
+    const cif = supplier.taxId.replace(/^RO/i, "");
+    const result = await this.anaf.upload(cif, xml);
+    note.status =
+      result.state === "ok"
+        ? "anaf_accepted"
+        : result.state === "nok"
+          ? "anaf_rejected"
+          : "sent_to_anaf";
+    if (result.uploadId) note.anafUploadId = result.uploadId;
+    note.updatedAt = new Date().toISOString();
+    this.store.updateCreditNote(tenantId, note);
+    return result;
+  }
+
+  private resolveCreditNote(tenantId: string, creditNoteId: string) {
+    const note = this.store.getCreditNote(tenantId, creditNoteId);
+    if (!note) throw new ValidationError("Nota de credit inexistenta");
+    const supplier = this.store.getParty(tenantId, note.supplierId);
+    const customer = this.store.getParty(tenantId, note.customerId);
+    if (!supplier || !customer) throw new ValidationError("Parteneri lipsa pentru nota de credit");
+    return { note, supplier, customer };
+  }
+
   // --- Rapoarte contabile ---
 
   private data(tenantId: string) {
     return {
       invoices: this.store.listInvoices(tenantId),
       purchases: this.store.listPurchases(tenantId),
+      creditNotes: this.store.listCreditNotes(tenantId),
     };
   }
 
   ledger(tenantId: string, period?: Period) {
-    const { invoices, purchases } = this.data(tenantId);
-    return buildLedger(collectJournalEntries(invoices, purchases, period));
+    const { invoices, purchases, creditNotes } = this.data(tenantId);
+    return buildLedger(collectJournalEntries(invoices, purchases, creditNotes, period));
   }
 
   trialBalance(tenantId: string, period?: Period) {
-    const { invoices, purchases } = this.data(tenantId);
-    return buildTrialBalance(collectJournalEntries(invoices, purchases, period));
+    const { invoices, purchases, creditNotes } = this.data(tenantId);
+    return buildTrialBalance(collectJournalEntries(invoices, purchases, creditNotes, period));
   }
 
   journalEntries(tenantId: string, period?: Period): JournalEntry[] {
-    const { invoices, purchases } = this.data(tenantId);
-    return collectJournalEntries(invoices, purchases, period);
+    const { invoices, purchases, creditNotes } = this.data(tenantId);
+    return collectJournalEntries(invoices, purchases, creditNotes, period);
   }
 
   salesVatJournal(tenantId: string, period?: Period) {
@@ -255,8 +347,8 @@ export class InvoiceService {
   }
 
   vatReturnD300(tenantId: string, period: Period) {
-    const { invoices, purchases } = this.data(tenantId);
-    return buildVatReturnD300(invoices, purchases, period);
+    const { invoices, purchases, creditNotes } = this.data(tenantId);
+    return buildVatReturnD300(invoices, purchases, period, creditNotes);
   }
 
   d394(tenantId: string, period: Period) {

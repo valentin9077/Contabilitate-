@@ -38,6 +38,10 @@ Deschide `http://localhost:3000` — vin populate date demo (o firmă furnizor +
 | POST | `/api/invoices/:id/send` | trimitere la ANAF (simulator) |
 | GET/POST | `/api/purchases` | listare / înregistrare facturi achiziție |
 | GET | `/api/purchases/:id/journal` | nota contabilă automată (cumpărare) |
+| GET/POST | `/api/credit-notes` | listare / emitere storno (notă de credit) |
+| GET | `/api/credit-notes/:id/ubl` | UBL CreditNote 2.1 CIUS-RO (tip 381) |
+| GET | `/api/credit-notes/:id/journal` | notă contabilă de stornare |
+| POST | `/api/credit-notes/:id/send` | trimitere storno la ANAF (simulator) |
 | GET | `/api/reports/ledger` | carte mare (mișcări + solduri pe cont) |
 | GET | `/api/reports/trial-balance` | balanță de verificare |
 | GET | `/api/reports/journal` | registru jurnal (toate notele) |

@@ -10,7 +10,8 @@
  */
 
 import { XMLBuilder } from "fast-xml-parser";
-import type { Invoice, Party } from "../domain/types.ts";
+import type { Invoice, Party, InvoiceLine, VatBreakdownEntry, Currency } from "../domain/types.ts";
+import type { CreditNote } from "../domain/creditNote.ts";
 import { formatMinor } from "../domain/invoice.ts";
 
 const CUSTOMIZATION_ID =
@@ -169,9 +170,54 @@ export function buildUblObject({ invoice, supplier, customer }: UblContext): unk
   return { "?xml": { "@_version": "1.0", "@_encoding": "UTF-8" }, Invoice: invoiceNode };
 }
 
-/** Serializeaza factura in XML UBL 2.1 CIUS-RO. */
-export function generateUblXml(ctx: UblContext): string {
-  const builder = new XMLBuilder({
+// --- Helperi comuni (partajati intre Invoice si CreditNote) ---
+
+function buildTaxSubtotals(breakdown: VatBreakdownEntry[], currency: Currency) {
+  return breakdown.map((b) => ({
+    "cbc:TaxableAmount": { "@_currencyID": currency, "#text": formatMinor(b.taxableMinor) },
+    "cbc:TaxAmount": { "@_currencyID": currency, "#text": formatMinor(b.vatMinor) },
+    "cac:TaxCategory": {
+      "cbc:ID": b.vatCategory,
+      "cbc:Percent": b.vatRate.toFixed(2),
+      "cac:TaxScheme": { "cbc:ID": "VAT" },
+    },
+  }));
+}
+
+function buildMonetaryTotal(
+  netMinor: number,
+  grossMinor: number,
+  currency: Currency,
+) {
+  return {
+    "cbc:LineExtensionAmount": { "@_currencyID": currency, "#text": formatMinor(netMinor) },
+    "cbc:TaxExclusiveAmount": { "@_currencyID": currency, "#text": formatMinor(netMinor) },
+    "cbc:TaxInclusiveAmount": { "@_currencyID": currency, "#text": formatMinor(grossMinor) },
+    "cbc:PayableAmount": { "@_currencyID": currency, "#text": formatMinor(grossMinor) },
+  };
+}
+
+function buildDocLine(line: InvoiceLine, idx: number, currency: Currency, quantityTag: string) {
+  return {
+    "cbc:ID": idx + 1,
+    [quantityTag]: { "@_unitCode": line.unitCode, "#text": line.quantity.toString() },
+    "cbc:LineExtensionAmount": { "@_currencyID": currency, "#text": formatMinor(line.lineNetMinor) },
+    "cac:Item": {
+      "cbc:Name": line.description,
+      "cac:ClassifiedTaxCategory": {
+        "cbc:ID": line.vatCategory,
+        "cbc:Percent": line.vatRate.toFixed(2),
+        "cac:TaxScheme": { "cbc:ID": "VAT" },
+      },
+    },
+    "cac:Price": {
+      "cbc:PriceAmount": { "@_currencyID": currency, "#text": formatMinor(line.unitPriceMinor) },
+    },
+  };
+}
+
+const xmlBuilder = () =>
+  new XMLBuilder({
     attributeNamePrefix: "@_",
     ignoreAttributes: false,
     format: true,
@@ -179,7 +225,65 @@ export function generateUblXml(ctx: UblContext): string {
     suppressEmptyNode: true,
     textNodeName: "#text",
   });
-  const obj = buildUblObject(ctx) as Record<string, unknown>;
-  const xml = builder.build(obj);
+
+function serialize(obj: Record<string, unknown>): string {
+  const xml = xmlBuilder().build(obj);
   return xml.startsWith("<?xml") ? xml : `<?xml version="1.0" encoding="UTF-8"?>\n${xml}`;
+}
+
+/** Serializeaza factura in XML UBL 2.1 CIUS-RO. */
+export function generateUblXml(ctx: UblContext): string {
+  return serialize(buildUblObject(ctx) as Record<string, unknown>);
+}
+
+// --- CreditNote (storno) ---
+
+export interface CreditNoteContext {
+  creditNote: CreditNote;
+  supplier: Party;
+  customer: Party;
+}
+
+/** Construieste documentul UBL CreditNote 2.1 CIUS-RO pentru o storno. */
+export function buildCreditNoteObject({ creditNote, supplier, customer }: CreditNoteContext): unknown {
+  const currency = creditNote.currency;
+  const node: Record<string, unknown> = {
+    "@_xmlns": "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2",
+    "@_xmlns:cac": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2",
+    "@_xmlns:cbc": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2",
+    "cbc:CustomizationID": CUSTOMIZATION_ID,
+    "cbc:ProfileID": PROFILE_ID,
+    "cbc:ID": creditNote.number,
+    "cbc:IssueDate": creditNote.issueDate,
+    // 381 = nota de credit (UNCL1001)
+    "cbc:CreditNoteTypeCode": 381,
+    "cbc:Note": creditNote.reason,
+    "cbc:DocumentCurrencyCode": currency,
+    // Referinta obligatorie la factura originala (BG-3 / BT-25).
+    "cac:BillingReference": {
+      "cac:InvoiceDocumentReference": {
+        "cbc:ID": creditNote.originalInvoiceNumber,
+        "cbc:IssueDate": creditNote.originalIssueDate,
+      },
+    },
+    "cac:AccountingSupplierParty": { "cac:Party": buildParty(supplier) },
+    "cac:AccountingCustomerParty": { "cac:Party": buildParty(customer) },
+    "cac:TaxTotal": {
+      "cbc:TaxAmount": { "@_currencyID": currency, "#text": formatMinor(creditNote.totalVatMinor) },
+      "cac:TaxSubtotal": buildTaxSubtotals(creditNote.vatBreakdown, currency),
+    },
+    "cac:LegalMonetaryTotal": buildMonetaryTotal(
+      creditNote.totalNetMinor,
+      creditNote.totalGrossMinor,
+      currency,
+    ),
+    "cac:CreditNoteLine": creditNote.lines.map((l, i) =>
+      buildDocLine(l, i, currency, "cbc:CreditedQuantity"),
+    ),
+  };
+  return { "?xml": { "@_version": "1.0", "@_encoding": "UTF-8" }, CreditNote: node };
+}
+
+export function generateCreditNoteUblXml(ctx: CreditNoteContext): string {
+  return serialize(buildCreditNoteObject(ctx) as Record<string, unknown>);
 }

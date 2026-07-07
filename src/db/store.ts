@@ -8,11 +8,13 @@ import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from "
 import { dirname, join } from "node:path";
 import type { Invoice, Party } from "../domain/types.ts";
 import type { PurchaseInvoice } from "../domain/purchase.ts";
+import type { CreditNote } from "../domain/creditNote.ts";
 
 export interface TenantData {
   parties: Party[];
   invoices: Invoice[];
   purchases: PurchaseInvoice[];
+  creditNotes: CreditNote[];
   /** Contor de numerotare per serie, ex { "CAI-2026": 5 } */
   counters: Record<string, number>;
 }
@@ -26,6 +28,7 @@ const EMPTY_TENANT: () => TenantData = () => ({
   parties: [],
   invoices: [],
   purchases: [],
+  creditNotes: [],
   counters: {},
 });
 
@@ -56,6 +59,7 @@ export class Store {
     }
     // Compat: backfill campuri adaugate ulterior pe date persistate anterior.
     if (!t.purchases) t.purchases = [];
+    if (!t.creditNotes) t.creditNotes = [];
     if (!t.counters) t.counters = {};
     return t;
   }
@@ -109,6 +113,29 @@ export class Store {
     this.tenant(tenantId).purchases.push(purchase);
     this.persist();
     return purchase;
+  }
+
+  listCreditNotes(tenantId: string): CreditNote[] {
+    return this.tenant(tenantId).creditNotes;
+  }
+
+  getCreditNote(tenantId: string, id: string): CreditNote | undefined {
+    return this.tenant(tenantId).creditNotes.find((c) => c.id === id);
+  }
+
+  addCreditNote(tenantId: string, note: CreditNote): CreditNote {
+    this.tenant(tenantId).creditNotes.push(note);
+    this.persist();
+    return note;
+  }
+
+  updateCreditNote(tenantId: string, note: CreditNote): CreditNote {
+    const t = this.tenant(tenantId);
+    const idx = t.creditNotes.findIndex((c) => c.id === note.id);
+    if (idx === -1) throw new Error(`Nota de credit inexistenta: ${note.id}`);
+    t.creditNotes[idx] = note;
+    this.persist();
+    return note;
   }
 
   /** Aloca urmatorul numar dintr-o serie, atomic in memorie + persistat. */

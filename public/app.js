@@ -121,6 +121,23 @@ async function showJournal() {
     `Echilibrata: ${j.balanced ? "DA ✓" : "NU ✗"}\n\n${lines}`;
 }
 
+async function storno() {
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const cn = await api("/api/credit-notes", {
+      method: "POST",
+      body: JSON.stringify({ originalInvoiceId: selectedInvoiceId, issueDate: today, reason: "Stornare factura" }),
+    });
+    $("detailOutput").textContent =
+      `Nota de credit ${cn.number} emisa (storno ${cn.originalInvoiceNumber})\n` +
+      `Total stornat: ${(cn.totalGrossMinor / 100).toFixed(2)} ${cn.currency}\n\n` +
+      `Endpoint-uri: /api/credit-notes/${cn.id}/ubl · /journal · /send`;
+    toast(`Storno ${cn.number} emis`);
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
 async function sendAnaf() {
   try {
     const r = await api(`/api/invoices/${selectedInvoiceId}/send`, { method: "POST" });
@@ -255,6 +272,7 @@ async function init() {
   $("btnUbl").onclick = showUbl;
   $("btnJournal").onclick = showJournal;
   $("btnSend").onclick = sendAnaf;
+  $("btnStorno").onclick = storno;
   $("pAddLine").onclick = () => addPurchaseLine("", 1, "0.00", 21, "628");
   $("pCreate").onclick = createPurchase;
   $("rTB").onclick = () => report(`/api/reports/trial-balance${periodQuery()}`, renderTB);

@@ -10,6 +10,7 @@
 import { randomUUID } from "node:crypto";
 import type { Invoice } from "../domain/types.ts";
 import type { PurchaseInvoice } from "../domain/purchase.ts";
+import type { CreditNote } from "../domain/creditNote.ts";
 import { getAccount } from "./chartOfAccounts.ts";
 
 export interface JournalLine {
@@ -126,6 +127,53 @@ export function generatePurchaseJournalEntry(purchase: PurchaseInvoice): Journal
   });
 
   return finalize(lines, purchase.issueDate, purchase.reference);
+}
+
+/**
+ * Nota contabila de stornare (nota de credit vanzare) — inversul vanzarii:
+ *   704/707 Venituri        = %                    (baza)
+ *   4427 TVA colectata                              (TVA)
+ *                             411 Clienti           (total)
+ * Reprezentata cu debit pe venit/TVA si credit pe client.
+ */
+export function generateCreditNoteJournalEntry(
+  creditNote: CreditNote,
+  options: SalesJournalOptions = {},
+): JournalEntry {
+  const revenueCode = options.revenueAccount ?? "704";
+  const clients = getAccount("411");
+  const revenue = getAccount(revenueCode);
+  const vatCollected = getAccount("4427");
+
+  const lines: JournalLine[] = [
+    {
+      account: revenue.code,
+      accountName: revenue.name,
+      debitMinor: creditNote.totalNetMinor,
+      creditMinor: 0,
+      description: `Stornare venit ${creditNote.number} (factura ${creditNote.originalInvoiceNumber})`,
+    },
+  ];
+
+  if (creditNote.totalVatMinor > 0) {
+    lines.push({
+      account: vatCollected.code,
+      accountName: vatCollected.name,
+      debitMinor: creditNote.totalVatMinor,
+      creditMinor: 0,
+      description: `Stornare TVA colectata ${creditNote.number}`,
+    });
+  }
+
+  lines.push({
+    account: clients.code,
+    accountName: clients.name,
+    debitMinor: 0,
+    creditMinor: creditNote.totalGrossMinor,
+    description: `Stornare creanta client ${creditNote.number}`,
+  });
+
+  return finalize(lines, creditNote.issueDate, creditNote.number);
 }
 
 function finalize(lines: JournalLine[], date: string, reference: string): JournalEntry {

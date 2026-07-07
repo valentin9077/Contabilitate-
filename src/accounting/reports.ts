@@ -12,10 +12,12 @@
 
 import type { Invoice } from "../domain/types.ts";
 import type { PurchaseInvoice } from "../domain/purchase.ts";
+import type { CreditNote } from "../domain/creditNote.ts";
 import { getAccount } from "./chartOfAccounts.ts";
 import {
   generateSalesJournalEntry,
   generatePurchaseJournalEntry,
+  generateCreditNoteJournalEntry,
   type JournalEntry,
 } from "./journal.ts";
 
@@ -31,10 +33,11 @@ function inPeriod(date: string, period?: Period): boolean {
   return date >= period.from && date <= period.to;
 }
 
-/** Colecteaza toate notele contabile (vanzari + achizitii) dintr-o perioada. */
+/** Colecteaza toate notele contabile (vanzari + achizitii + storno) dintr-o perioada. */
 export function collectJournalEntries(
   invoices: Invoice[],
   purchases: PurchaseInvoice[],
+  creditNotes: CreditNote[] = [],
   period?: Period,
 ): JournalEntry[] {
   const entries: JournalEntry[] = [];
@@ -43,6 +46,9 @@ export function collectJournalEntries(
   }
   for (const p of purchases) {
     if (inPeriod(p.issueDate, period)) entries.push(generatePurchaseJournalEntry(p));
+  }
+  for (const cn of creditNotes) {
+    if (inPeriod(cn.issueDate, period)) entries.push(generateCreditNoteJournalEntry(cn));
   }
   return entries.sort((a, b) => a.date.localeCompare(b.date));
 }
@@ -229,16 +235,25 @@ export function buildVatReturnD300(
   invoices: Invoice[],
   purchases: PurchaseInvoice[],
   period: Period,
+  creditNotes: CreditNote[] = [],
 ): VatReturnD300 {
   const sales = buildSalesVatJournal(invoices, period);
   const buys = buildPurchaseVatJournal(purchases, period);
-  const netVatMinor = sales.totalVatMinor - buys.totalVatMinor;
+  // Stornarile reduc TVA colectata si baza vanzarilor.
+  const stornoVat = creditNotes
+    .filter((c) => inPeriod(c.issueDate, period))
+    .reduce((s, c) => s + c.totalVatMinor, 0);
+  const stornoBase = creditNotes
+    .filter((c) => inPeriod(c.issueDate, period))
+    .reduce((s, c) => s + c.totalNetMinor, 0);
+  const outputVatMinor = sales.totalVatMinor - stornoVat;
+  const netVatMinor = outputVatMinor - buys.totalVatMinor;
   const dePlata = netVatMinor >= 0;
   return {
     period,
-    outputVatMinor: sales.totalVatMinor,
+    outputVatMinor,
     inputVatMinor: buys.totalVatMinor,
-    taxableSalesMinor: sales.totalBaseMinor,
+    taxableSalesMinor: sales.totalBaseMinor - stornoBase,
     taxablePurchasesMinor: buys.totalBaseMinor,
     netVatMinor,
     resultAccount: dePlata ? "4423" : "4424",
